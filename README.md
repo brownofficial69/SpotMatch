@@ -1,5 +1,7 @@
 # SpotMatch
 
+[![CI](https://github.com/brownofficial69/SpotMatch/actions/workflows/ci.yml/badge.svg)](https://github.com/brownofficial69/SpotMatch/actions/workflows/ci.yml)
+
 Real-time music compatibility social network. When two users in the same area listen to the same song at the same moment, they get matched.
 
 The backend polls each connected user's Spotify or Apple Music, groups them into geospatial buckets, and fires a `SONG_MATCH` event over WebSocket the instant a co-located pair lands on the same track.

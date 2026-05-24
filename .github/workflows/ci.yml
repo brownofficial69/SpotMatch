@@ -1,0 +1,107 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    name: pytest (Python 3.12, postgres 16, redis-stack)
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: app_admin
+          POSTGRES_PASSWORD: super_secure_dev_password
+          POSTGRES_DB: dating_app_dev
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U app_admin -d dating_app_dev"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+      redis:
+        image: redis/redis-stack-server:latest
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+    env:
+      # DB + Redis — match the docker-compose dev values so conftest.py works
+      DATABASE_URL: postgresql+asyncpg://app_admin:super_secure_dev_password@localhost:5432/dating_app_dev
+      REDIS_URL: redis://localhost:6379/0
+      # Test env vars — dummy values are fine, none of these hit real APIs in the integration tests
+      JWT_SECRET_KEY: ci_test_jwt_secret_do_not_use_in_prod
+      CURRENT_DEK_HEX: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      CURRENT_DEK_VERSION: "1"
+      SERVER_SECRET_KEY: ci_test_server_secret_key
+      SPOTIFY_CLIENT_ID: ci_test_client_id
+      SPOTIFY_REDIRECT_URI: http://localhost:8000/api/v1/auth/spotify/callback
+      APPLE_MUSIC_DEV_TOKEN: ci_test_apple_dev_token
+      TEST_BASE_URL: http://localhost:8000
+      TEST_WS_BASE_URL: ws://localhost:8000
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: app/requirements.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r app/requirements.txt
+
+      - name: Apply Alembic migrations
+        run: alembic upgrade head
+
+      - name: Start API server
+        run: |
+          nohup uvicorn app.main:app --host 0.0.0.0 --port 8000 > uvicorn.log 2>&1 &
+          echo $! > uvicorn.pid
+
+      - name: Wait for API to be ready
+        run: |
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:8000/health > /dev/null; then
+              echo "API ready after ${i}s"
+              curl -s http://localhost:8000/health
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::API failed to start within 30s"
+          echo "--- uvicorn.log ---"
+          cat uvicorn.log || true
+          exit 1
+
+      - name: Run pytest
+        run: pytest tests/ -v --tb=short
+
+      - name: Dump uvicorn logs on failure
+        if: failure()
+        run: |
+          echo "--- uvicorn.log ---"
+          cat uvicorn.log || true
+
+      - name: Stop API server
+        if: always()
+        run: |
+          if [ -f uvicorn.pid ]; then
+            kill "$(cat uvicorn.pid)" 2>/dev/null || true
+          fi
